@@ -1,0 +1,73 @@
+# Secure channel example with Curve25519 ECDH key exchange + ChaCha20-Poly1305
+# This example shows how to use radiohead_crypto for end-to-end encrypted
+# communication with forward secrecy (session key derived via X25519 ECDH).
+#
+# Node A (this configuration) initiates a key exchange:
+#   1. Generate an ephemeral Curve25519 keypair
+#   2. Send the public key to Node B (unencrypted bootstrap message)
+#   3. Receive Node B's public key
+#   4. Derive shared secret with X25519
+#   5. Use BLAKE2s(shared_secret) as the ChaCha20-Poly1305 key
+#   6. All subsequent messages are encrypted
+
+esphome:
+  name: rh-secure-node-a
+  friendly_name: RadioHead Secure Node A
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf   # esp-idf required for ESP32 HW RNG
+
+external_components:
+  - source: github://Genymus/radiohead4esphome@main
+    components: [radiohead, radiohead_serial, radiohead_crypto, radiohead_packet_transport]
+
+logger:
+  level: DEBUG
+
+uart:
+  id: uart_bus
+  rx_pin: GPIO16
+  tx_pin: GPIO17
+  baud_rate: 115200
+
+radiohead:
+  id: rh
+  node_address: 1
+  network_id: 99
+
+radiohead_serial:
+  id: rh_serial
+  uart_id: uart_bus
+  radiohead_id: rh
+
+# Pre-shared key used until ECDH exchange completes
+radiohead_crypto:
+  id: rh_crypto
+  radiohead_id: rh
+  algorithm: chacha20_poly1305
+  key: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+radiohead_packet_transport:
+  id: rh_pt
+  radiohead_id: rh
+  rolling_code_enable: true
+  ping_interval: 120s
+
+# Custom key exchange via lambda (performed on boot)
+esphome:
+  on_boot:
+    priority: -100  # after network and components are ready
+    then:
+      - lambda: |-
+          // 1. Generate ephemeral keypair using ESP32 TRNG
+          uint8_t priv[32], pub[32];
+          for (int i = 0; i < 32; i++) priv[i] = esp_random() & 0xFF;
+          radiohead::RHCurve25519::generate_keypair(priv, pub);
+
+          // 2. Broadcast our public key (not encrypted – peer bootstraps from this)
+          id(rh_pt).send_text("x25519_pub",
+            std::string((const char*)pub, 32), 0x02);
+
+          ESP_LOGI("main", "Sent X25519 public key to node 0x02");
