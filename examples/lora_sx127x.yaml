@@ -1,0 +1,107 @@
+# SX127x LoRa example for radiohead4esphome
+# Typical wiring for RFM95W module on ESP32:
+#   CS   → GPIO5
+#   RST  → GPIO14
+#   DIO0 → GPIO2  (RxDone / TxDone IRQ)
+#   MOSI → GPIO23
+#   MISO → GPIO19
+#   SCK  → GPIO18
+
+esphome:
+  name: rh-lora-gateway
+  friendly_name: RadioHead LoRa Gateway
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+external_components:
+  - source: github://Genymus/radiohead4esphome@main
+    components: [radiohead, radiohead_sx127x, radiohead_crypto, radiohead_packet_transport]
+
+logger:
+  level: DEBUG
+
+spi:
+  clk_pin: GPIO18
+  mosi_pin: GPIO23
+  miso_pin: GPIO19
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  password: !secret ota_password
+
+# Base RadioHead manager – gateway node 0x01, LoRa network 1
+radiohead:
+  id: rh
+  node_address: 1
+  network_id: 1
+
+# SX1276 LoRa @ 868 MHz, SF7, BW125, CR4/5 (Europe)
+radiohead_sx127x:
+  id: rh_lora
+  radiohead_id: rh
+  cs_pin: GPIO5
+  reset_pin: GPIO14
+  irq_pin: GPIO2
+  frequency: 868.1
+  tx_power: 14
+  spreading_factor: 7
+  bandwidth: 125
+  coding_rate: 5
+  preamble_length: 8
+  sync_word: 0x12  # 0x12 = private network, 0x34 = LoRaWAN public
+  crc_enable: true
+
+# Optional encryption
+radiohead_crypto:
+  id: rh_crypto
+  radiohead_id: rh
+  algorithm: chacha20_poly1305
+  key: !secret lora_key
+
+# Packet transport layer
+radiohead_packet_transport:
+  id: rh_pt
+  radiohead_id: rh
+  rolling_code_enable: false
+  ping_interval: 0s  # disable periodic pings to save air time
+
+mqtt:
+  broker: !secret mqtt_broker
+  username: !secret mqtt_user
+  password: !secret mqtt_password
+
+esphome:
+  on_boot:
+    then:
+      - lambda: |-
+          // Forward received sensor data to MQTT
+          id(rh_pt).add_sensor_callback(
+            [](const std::string& name, float value, uint8_t from) {
+              auto topic = "rh/node" + std::to_string(from) + "/" + name;
+              id(mqtt_client).publish(topic, std::to_string(value));
+            });
+          id(rh_pt).add_binary_callback(
+            [](const std::string& name, bool state, uint8_t from) {
+              auto topic = "rh/node" + std::to_string(from) + "/" + name;
+              id(mqtt_client).publish(topic, state ? "ON" : "OFF");
+            });
+          id(rh_pt).add_ping_callback([](uint8_t from) {
+            ESP_LOGI("lora", "PING from node 0x%02X", from);
+          });
+
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          // Broadcast gateway uptime
+          id(rh_pt).send_sensor("gw_uptime", millis() / 1000.0f);

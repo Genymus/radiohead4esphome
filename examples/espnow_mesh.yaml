@@ -1,0 +1,65 @@
+# ESP-NOW mesh example for radiohead4esphome
+# All nodes broadcast to the Wi-Fi broadcast MAC.
+# Address filtering is done at the RadioHead level.
+#
+# Topology: 3 nodes (0x01, 0x02, 0x03) on Wi-Fi channel 6.
+# This is the config for node 0x01.
+
+esphome:
+  name: rh-espnow-node1
+  friendly_name: RadioHead ESP-NOW Node 1
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://Genymus/radiohead4esphome@main
+    components: [radiohead, radiohead_espnow, radiohead_crypto, radiohead_packet_transport]
+
+logger:
+  level: DEBUG
+
+# Base RadioHead manager
+radiohead:
+  id: rh
+  node_address: 1
+  network_id: 10
+
+# ESP-NOW transport (Wi-Fi channel 6)
+radiohead_espnow:
+  id: rh_espnow
+  radiohead_id: rh
+  channel: 6
+
+# ChaCha20-Poly1305 encryption (shared pre-distributed key)
+radiohead_crypto:
+  id: rh_crypto
+  radiohead_id: rh
+  algorithm: chacha20_poly1305
+  key: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+
+# Packet transport
+radiohead_packet_transport:
+  id: rh_pt
+  radiohead_id: rh
+  rolling_code_enable: true
+  ping_interval: 60s
+
+sensor:
+  - platform: uptime
+    name: "Node 1 Uptime"
+    on_value:
+      then:
+        - lambda: |-
+            // Broadcast uptime to all peers
+            id(rh_pt).send_sensor("uptime_n1", x);
+
+button:
+  - platform: template
+    name: "Send test message"
+    on_press:
+      then:
+        - lambda: |-
+            id(rh_pt).send_text("hello", "Hello from node 1!");

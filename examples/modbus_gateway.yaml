@@ -1,0 +1,97 @@
+# Modbus-over-RadioHead example
+# Demonstrates Modbus RTU master and slave over a LoRa link.
+#
+# Master node (address 0x01) reads 4 holding registers from
+# slave node (address 0x02) every 10 seconds and publishes
+# the results via MQTT.
+#
+# This is the MASTER configuration.
+
+esphome:
+  name: rh-modbus-master
+  friendly_name: RadioHead Modbus Master
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+external_components:
+  - source: github://Genymus/radiohead4esphome@main
+    components: [radiohead, radiohead_serial, radiohead_modbus]
+
+logger:
+  level: DEBUG
+
+uart:
+  id: uart_bus
+  rx_pin: GPIO16
+  tx_pin: GPIO17
+  baud_rate: 19200
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret api_key
+
+radiohead:
+  id: rh
+  node_address: 1
+  network_id: 1
+
+radiohead_serial:
+  id: rh_serial
+  uart_id: uart_bus
+  radiohead_id: rh
+
+radiohead_modbus:
+  id: rh_mb
+  radiohead_id: rh
+  slave_address: 2      # address of the slave we're talking to
+  is_master: true
+  timeout: 2s
+  max_registers: 32
+
+sensor:
+  - platform: template
+    name: "Slave Temperature"
+    id: slave_temp
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    lambda: return NAN;
+
+  - platform: template
+    name: "Slave Humidity"
+    id: slave_humi
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    lambda: return NAN;
+
+interval:
+  - interval: 10s
+    then:
+      - lambda: |-
+          // Read 4 holding registers starting at address 0x0000
+          radiohead::RHModbusComponent::ModbusRequest req;
+          req.slave = 2;
+          req.function = 0x03;  // Read Holding Registers
+          req.start_address = 0x0000;
+          req.count = 4;
+          id(rh_mb).send_request(req, 0x02);
+
+esphome:
+  on_boot:
+    then:
+      - lambda: |-
+          id(rh_mb).add_response_callback(
+            [](const radiohead::RHModbusComponent::ModbusResponse& resp, uint8_t from) {
+              if (!resp.success || resp.data.size() < 2) return;
+              // Register 0: temperature * 10, Register 1: humidity * 10
+              float temp = resp.data[0] / 10.0f;
+              float humi = resp.data[1] / 10.0f;
+              id(slave_temp).publish_state(temp);
+              id(slave_humi).publish_state(humi);
+            });

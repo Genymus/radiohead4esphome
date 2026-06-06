@@ -1,0 +1,94 @@
+# Basic Serial / UART example for radiohead4esphome
+# Demonstrates bidirectional communication between two ESP32 nodes
+# connected by a UART (TTL serial) link.
+#
+# Node A: address 0x01 (this configuration)
+# Node B: address 0x02 (mirror configuration, swap tx_pin/rx_pin if direct wiring)
+
+esphome:
+  name: rh-serial-node-a
+  friendly_name: RadioHead Serial Node A
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+external_components:
+  - source: github://Genymus/radiohead4esphome@main
+    components: [radiohead, radiohead_serial, radiohead_packet_transport]
+
+logger:
+  level: DEBUG
+
+# UART on GPIO16 (RX) and GPIO17 (TX)
+uart:
+  id: uart_bus
+  rx_pin: GPIO16
+  tx_pin: GPIO17
+  baud_rate: 9600
+
+# Base RadioHead manager – node address 0x01, network 200
+radiohead:
+  id: rh
+  node_address: 1
+  network_id: 200
+
+# Serial transport driver
+radiohead_serial:
+  id: rh_serial
+  uart_id: uart_bus
+  radiohead_id: rh
+
+# Packet transport layer (emulates ESPHome packet_transport)
+radiohead_packet_transport:
+  id: rh_pt
+  radiohead_id: rh
+  rolling_code_enable: false
+  ping_interval: 30s
+
+sensor:
+  # Local temperature sensor – broadcasts value to node 0x02
+  - platform: dht
+    pin: GPIO4
+    model: DHT22
+    temperature:
+      name: "Local Temperature"
+      on_value:
+        then:
+          - lambda: |-
+              id(rh_pt).send_sensor("temperature", x, 0x02);
+    humidity:
+      name: "Local Humidity"
+      on_value:
+        then:
+          - lambda: |-
+              id(rh_pt).send_sensor("humidity", x, 0x02);
+    update_interval: 60s
+
+binary_sensor:
+  - platform: gpio
+    pin: GPIO0
+    name: "Local Button"
+    on_press:
+      then:
+        - lambda: |-
+            id(rh_pt).send_binary("button", true, 0x02);
+    on_release:
+      then:
+        - lambda: |-
+            id(rh_pt).send_binary("button", false, 0x02);
+
+# ESPHome lambda to handle incoming data from remote node
+esphome:
+  on_boot:
+    then:
+      - lambda: |-
+          id(rh_pt).add_sensor_callback(
+            [](const std::string& name, float value, uint8_t from) {
+              ESP_LOGI("main", "RX sensor '%s'=%.2f from node 0x%02X", name.c_str(), value, from);
+            });
+          id(rh_pt).add_binary_callback(
+            [](const std::string& name, bool state, uint8_t from) {
+              ESP_LOGI("main", "RX binary '%s'=%d from node 0x%02X", name.c_str(), state, from);
+            });
